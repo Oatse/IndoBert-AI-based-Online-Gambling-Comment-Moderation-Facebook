@@ -9,6 +9,22 @@ import json
 from typing import Dict, List, Optional
 from datetime import datetime
 import streamlit as st
+import sys
+import os
+
+# Add src to path for imports
+sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
+
+try:
+    from utils.rate_limiter import rate_limited_delete, rate_limited_read, get_rate_limiter
+except ImportError:
+    # Fallback if rate limiter not available
+    def rate_limited_delete(func):
+        return func
+    def rate_limited_read(func):
+        return func
+    def get_rate_limiter():
+        return None
 
 class FacebookAPI:
     def __init__(self, page_id: str, access_token: str):
@@ -59,6 +75,7 @@ class FacebookAPI:
         except Exception as e:
             raise Exception(f"Facebook API connection error: {str(e)}")
     
+    @rate_limited_read
     def get_recent_posts(self, limit: int = 10) -> List[Dict]:
         """
         Get recent posts from the Facebook page
@@ -112,6 +129,7 @@ class FacebookAPI:
         except Exception as e:
             raise Exception(f"Error getting posts: {str(e)}")
     
+    @rate_limited_read
     def get_post_comments(self, post_id: str, limit: int = 20) -> List[Dict]:
         """
         Get comments for a specific post
@@ -153,6 +171,7 @@ class FacebookAPI:
         except Exception as e:
             raise Exception(f"Error getting comments: {str(e)}")
     
+    @rate_limited_delete
     def delete_comment(self, comment_id: str, retry_count: int = 3) -> bool:
         """
         Delete a comment with enhanced error handling and retry mechanism
@@ -166,8 +185,8 @@ class FacebookAPI:
         """
         import time
 
-        # Add delay to prevent rate limiting
-        time.sleep(1)
+        # Rate limiting is now handled by decorator
+        # time.sleep(1)  # Removed - handled by rate limiter
 
         for attempt in range(retry_count):
             try:
@@ -226,11 +245,26 @@ class FacebookAPI:
                     return True  # Consider as success if already deleted
 
                 elif response.status_code == 429:
-                    print(f"⚠️ Rate limited, retrying in {2 ** attempt} seconds...")
+                    print(f"🚨 Rate Limited by Facebook: Attempt {attempt + 1}/{retry_count}")
+
+                    # Extract rate limit headers
+                    rate_limiter = get_rate_limiter()
+                    if rate_limiter:
+                        rate_limit_headers = {
+                            'x_business_use_case_usage': response.headers.get('X-Business-Use-Case-Usage'),
+                            'retry_after': response.headers.get('Retry-After')
+                        }
+                        rate_limiter.adjust_limits_based_on_headers(rate_limit_headers)
+
                     if attempt < retry_count - 1:
-                        time.sleep(2 ** attempt)
+                        retry_after = response.headers.get('Retry-After', 2 ** attempt)
+                        wait_time = int(retry_after) if retry_after else 2 ** attempt
+                        print(f"⏰ Waiting {wait_time}s before retry...")
+                        time.sleep(wait_time)
                         continue
-                    return False
+                    else:
+                        print(f"❌ Rate limit exceeded after {retry_count} attempts")
+                        return False
 
                 else:
                     print(f"❌ HTTP Error {response.status_code}: {response.text}")
@@ -252,6 +286,7 @@ class FacebookAPI:
 
         return False
     
+    @rate_limited_read
     def get_comment_details(self, comment_id: str) -> Optional[Dict]:
         """
         Get detailed information about a specific comment
